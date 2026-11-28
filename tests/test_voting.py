@@ -141,7 +141,11 @@ def test_store_and_resumable_candidates():
 
 
 def _real(doc_id):
-    return voting.parse(xbrlcsv.read_facts((CACHE / f"{doc_id}.zip").read_bytes()))[1]
+    path = CACHE / f"{doc_id}.zip"
+    if not path.exists():
+        import pytest
+        pytest.skip(f"{doc_id} not cached")
+    return voting.parse(xbrlcsv.read_facts(path.read_bytes()))[1]
 
 
 def test_real_s100z57n_extra_attendance_column_is_not_abstentions():

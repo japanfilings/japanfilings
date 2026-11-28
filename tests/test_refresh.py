@@ -219,3 +219,22 @@ def test_check_imports_without_the_word_lists():
         env = {k: v for k, v in __import__("os").environ.items() if k != "LEXICON_JSON"}
         r = subprocess.run([sys.executable, "-c", "import japanfilings.refresh"], cwd=d, env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+
+
+def test_voting_report_waits_for_its_annual_report(con):
+    """Voting results filed the day before the annual report are not a gap until the annual report is a day old."""
+    con.execute("CREATE TABLE voting_read (doc_id TEXT PRIMARY KEY, status TEXT NOT NULL, n_rows INTEGER, detail TEXT)")
+    filing(con, "V", "180", day="2026-11-25")
+    filing(con, "Y", "120", day="2026-11-26")
+    g = lambda today, settled: refresh._gaps(con, "2026-10-01", today, settled, set())["voting"]
+    assert g("2026-11-26", "2026-11-25") == 0  # annual report arrived today; tonight's run reads V
+    assert g("2026-11-27", "2026-11-26") == 1  # a day later it is a real gap
+    con.execute("INSERT INTO voting_read VALUES ('V', 'read', 3, NULL)")
+    assert g("2026-11-27", "2026-11-26") == 0
+
+
+def test_voting_report_after_its_annual_report_counts_the_next_day(con):
+    con.execute("CREATE TABLE voting_read (doc_id TEXT PRIMARY KEY, status TEXT NOT NULL, n_rows INTEGER, detail TEXT)")
+    filing(con, "Y", "120", day="2026-11-20")
+    filing(con, "V", "180", day="2026-11-25")
+    assert refresh._gaps(con, "2026-10-01", "2026-11-26", "2026-11-25", set())["voting"] == 1

@@ -136,6 +136,9 @@ def test_unparseable_block_is_failed_not_guessed():
 
 
 def test_real_s100z7bs_limits_require_stated_progress_confirmation():
+    if not (CACHE / "S100Z7BS.zip").exists():
+        import pytest
+        pytest.skip("S100Z7BS not cached")
     parsed = buybacks.parse_facts(xbrlcsv.read_facts((CACHE / "S100Z7BS.zip").read_bytes()))
     r = parsed["resolutions"][0]
     assert (r["authorized_max_shares"], r["authorized_max_yen"]) == (100_000_000, 60_000_000_000)

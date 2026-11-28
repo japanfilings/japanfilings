@@ -96,6 +96,9 @@ def test_auditor_change():
 
 def test_real_s100z04j_reason_marks_future_change_as_scheduled():
     cache = Path(__file__).parents[1] / "data" / "csv_cache" / "S100Z04J.zip"
+    if not cache.exists():
+        import pytest
+        pytest.skip("S100Z04J not cached")
     fields, _ = g.parse_auditor_change(g.text_blocks(cache.read_bytes()))
     assert fields["change_date"] == "2026-09-29" and fields["change_date_scheduled"] is True
 

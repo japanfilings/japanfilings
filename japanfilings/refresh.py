@@ -522,6 +522,33 @@ def _half_unparsed(con, since, settled, hopeless):
     return len(open_) if len(open_) < FAILING_MIN else 0
 
 
+def _waiting_on_annual(con, settled):
+    """Voting reports whose annual report (the filing that makes them readable) arrived after `settled`.
+
+    A company may file its voting results the day before its annual report. The report becomes
+    readable only once the annual report is listed, and the nightly run reads it that evening,
+    so until then it is not a gap.
+    """
+    lo, hi = _AGM_WINDOW
+    return {r[0] for r in con.execute(
+        "SELECT f.doc_id FROM filings f WHERE f.doc_type_code IN ('180','190') AND NOT EXISTS (SELECT 1 FROM filings a "
+        "WHERE a.edinet_code = f.edinet_code AND a.doc_type_code = '120' AND a.withdrawn = 0 AND substr(a.submit_datetime,1,10) <= ? "
+        f"AND julianday(substr(f.submit_datetime,1,10)) - julianday(substr(a.submit_datetime,1,10)) BETWEEN {lo} AND {hi})", (settled,))}
+
+
+def _gaps(con, since, today, settled, hopeless):
+    """Unread and failed filings per dataset that are old enough to count."""
+    waiting = _waiting_on_annual(con, settled)
+    gaps = {ds: sum(1 for d in _missing(con, ds, since) if d["doc_id"] not in hopeless and d["submit_datetime"][:10] <= settled
+                    and not (ds == "voting" and d["doc_id"] in waiting))
+            for ds in [*RULES, "half_year"] if ds != "tender_offers"}
+    for ds in RULES:
+        if ds in gaps:
+            gaps[ds] += _failing(con, ds, today, settled, hopeless)
+    gaps["half_year"] -= _half_unparsed(con, since, settled, hopeless)
+    return gaps
+
+
 def publish_sql(con, state_path=None, days=35, today=None):
     ensure(con)
     today = today or date.today().isoformat()
@@ -531,11 +558,7 @@ def publish_sql(con, state_path=None, days=35, today=None):
     hopeless = {r[0] for r in con.execute("SELECT doc_id FROM reconcile_queue WHERE attempts >= ?", (MAX_ATTEMPTS,))}
     # A filing listed today is not a gap yet; give the ingest a day to read it.
     settled = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
-    gaps = {ds: sum(1 for d in _missing(con, ds, since) if d["doc_id"] not in hopeless and d["submit_datetime"][:10] <= settled) for ds in [*RULES, "half_year"] if ds != "tender_offers"}
-    for ds in RULES:
-        if ds in gaps:
-            gaps[ds] += _failing(con, ds, today, settled, hopeless)
-    gaps["half_year"] -= _half_unparsed(con, since, settled, hopeless)
+    gaps = _gaps(con, since, today, settled, hopeless)
     for d in DATASETS:
         if d.get("owner") == "worker":
             continue
