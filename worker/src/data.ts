@@ -150,6 +150,13 @@ export async function filingDetail(db: D1Database, ticker: string, item: string)
   return row ? { ...scrubFreeText(JSON.parse(row.record)), attribution: ATTRIBUTION } : null;
 }
 
+/** WHERE with only the filters given. `(?1 IS NULL OR ticker = ?1)` cannot use an index, so it reads the whole table. */
+function whereOf(filters: [string, string | null | undefined][], fixed: string[] = []) {
+  const on = filters.filter(([, v]) => v !== undefined && v !== null);
+  const parts = [...on.map(([c]) => c), ...fixed];
+  return { sql: parts.length ? `WHERE ${parts.join(" AND ")}` : "", args: on.map(([, v]) => v as string) };
+}
+
 /** Officer and candidate names are never served; a name stuck to a proposal title is cut (same rule as the export). */
 export function scrubProposalTitle(t: string | null) {
   if (!t) return t;
@@ -157,9 +164,9 @@ export function scrubProposalTitle(t: string | null) {
 }
 
 export async function votingResults(db: D1Database, opts: { ticker?: string; since?: string; limit: number }) {
-  const { results } = await db.prepare(
-    "SELECT * FROM voting_results WHERE (?1 IS NULL OR ticker = ?1) AND (?2 IS NULL OR submit_date >= ?2) ORDER BY submit_date DESC, doc_id DESC, seq LIMIT ?3",
-  ).bind(opts.ticker?.toUpperCase() ?? null, opts.since ?? null, opts.limit).all<any>();
+  const w = whereOf([["ticker = ?", opts.ticker?.toUpperCase()], ["submit_date >= ?", opts.since]]);
+  const { results } = await db.prepare(`SELECT * FROM voting_results ${w.sql} ORDER BY submit_date DESC, doc_id DESC, seq LIMIT ?`)
+    .bind(...w.args, opts.limit).all<any>();
   return {
     data: results.map(({ candidate_ja, ...r }) => ({ ...r, proposal_title_ja: scrubProposalTitle(r.proposal_title_ja) })),
     notes: "Coverage is centered on annual shareholder meetings: extraordinary reports filed around the annual securities report are scanned first. Results of extraordinary meetings outside that window may be absent. Uncertain vote cells are null.",
@@ -429,10 +436,12 @@ const GOVERNANCE_NOTES =
 
 /** Governance filings, for one company or across companies by type. */
 export async function governanceEvents(db: D1Database, opts: { ticker?: string; type?: string; since?: string; limit: number; history?: boolean }) {
-  const superseded = "EXISTS (SELECT 1 FROM governance_events n WHERE json_extract(n.record, '$.fields.amends_doc_id') = governance_events.doc_id)";
-  const { results } = await db.prepare(
-    `SELECT record, ${superseded} AS superseded FROM governance_events WHERE (?1 IS NULL OR ticker = ?1) AND (?2 IS NULL OR type = ?2) AND (?3 IS NULL OR submit_date >= ?3) ${opts.history ? "" : `AND NOT ${superseded}`} ORDER BY submit_date DESC LIMIT ?4`,
-  ).bind(opts.ticker?.toUpperCase() ?? null, opts.type ?? null, opts.since ?? null, opts.limit).all<{ record: string }>();
+  // Finds the amendment through the index in migration 0029; the expression must stay the same as there,
+  // and the + keeps doc_id's TEXT affinity from ruling the index out.
+  const superseded = "EXISTS (SELECT 1 FROM governance_events n WHERE json_extract(n.record, '$.fields.amends_doc_id') = +governance_events.doc_id)";
+  const w = whereOf([["ticker = ?", opts.ticker?.toUpperCase()], ["type = ?", opts.type], ["submit_date >= ?", opts.since]], opts.history ? [] : [`NOT ${superseded}`]);
+  const { results } = await db.prepare(`SELECT record, ${superseded} AS superseded FROM governance_events ${w.sql} ORDER BY submit_date DESC, rowid LIMIT ?`)
+    .bind(...w.args, opts.limit).all<{ record: string }>();
   return { data: results.map((r: any) => { const g = JSON.parse(r.record); const pub = scrubFreeText(g.quote_ja ? { ...g, quote_ja: quote(g.quote_ja) } : g); return opts.history ? { ...pub, superseded: !!r.superseded } : pub; }), notes: GOVERNANCE_NOTES, attribution: ATTRIBUTION };
 }
 
